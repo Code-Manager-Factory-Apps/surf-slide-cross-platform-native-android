@@ -3,6 +3,8 @@ import { TrackBuilder } from './features/track/trackBuilder';
 import { TrackModel, type ArmId } from './features/track/trackModel';
 import { createJumpState, hazardOutcome, requestJump, steerFromDrag, steerFromKey, stepJump } from './features/input/jumpPhysics';
 import { GHOST_STYLES, PLAYER, POWERUPS, SCORE, SPEED } from './shared/constants';
+import { CAMERA, STAGE } from './shared/constants';
+import { BIOMES, biomeForStage, stageForDistanceState, type Biome } from './features/stages/biomes';
 import type { GhostRun } from './shared/types';
 import { initGameStorage, loadGhostRuns, loadStats, saveBest, saveGhostRun, saveMuted } from './storage/gameStorage';
 
@@ -56,6 +58,7 @@ interface GameState {
   paused: boolean; muted: boolean; nearMisses: number; activePowerUp: string | null;
   powerUpTimeLeft: number; airTime: number; lastAirTime: number; ghostCount: number;
   ghostDistances: number[]; fairness: number;
+  stage: number; stageName: string;
 }
 
 const state: GameState = {
@@ -63,6 +66,7 @@ const state: GameState = {
   mode: 'menu', arm: 'main', gliding: false, best: loadStats().bestScore, lateral: 0,
   paused: false, muted: loadStats().muted, nearMisses: 0, activePowerUp: null,
   powerUpTimeLeft: 0, airTime: 0, lastAirTime: 0, ghostCount: 0, ghostDistances: [], fairness: 0,
+  stage: 1, stageName: BIOMES[0]!.name,
 };
 
 const model = new TrackModel();
@@ -79,12 +83,18 @@ let runFrames: Array<{ distance: number; lateral: number; arm: ArmId; height: nu
 let lastEventDistance = -100;
 let audioContext: AudioContext | null = null;
 let audioGain: GainNode | null = null;
+let ambientLight: THREE.HemisphereLight | null = null;
+let sunLight: THREE.DirectionalLight | null = null;
+let stageFrom: Biome = BIOMES[0]!;
+let stageTo: Biome = BIOMES[0]!;
+let stageTransition = 1;
+let stageAnnouncementLeft = 0;
 
 const $ = <T extends HTMLElement>(id: string): T | null => document.getElementById(id) as T | null;
 
 function installMinimalStyles(): void {
   const style = document.createElement('style');
-  style.textContent = `html,body,#app{margin:0;width:100%;height:100%;overflow:hidden;background:#9bdcf5;font-family:system-ui,sans-serif}#game-canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}.modal-overlay{position:fixed;inset:0;display:grid;place-items:center;background:linear-gradient(180deg,#071d38a8,#071d38c9);z-index:3;padding:18px;box-sizing:border-box}.modal-overlay[hidden],[hidden]{display:none!important}.modal-card{max-width:480px;width:min(100%,480px);box-sizing:border-box;padding:24px;border:1px solid #bceaff88;border-radius:24px;background:#082949ed;color:#f5fbff;text-align:center;box-shadow:0 24px 80px #06192c77}.game-title,.modal-title{letter-spacing:.08em}.game-subtitle,.controls-hint,.ghost-status,.tap-prompt{color:#c3eaff}.menu-stats,.results-grid{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin:16px 0}.stat-chip,.result-item{padding:10px 14px;border-radius:14px;background:#ffffff13;display:grid;gap:4px}.stat-label{font-size:11px;letter-spacing:.12em;color:#9bdcf5}.stat-val{font-size:20px;font-weight:800}.menu-actions,.modal-actions{display:grid;gap:10px;margin-top:18px}.btn-primary,.btn-secondary,.btn-ghost{padding:14px;border:0;border-radius:14px;font-weight:800;font-size:16px;cursor:pointer}.btn-primary{background:#45d5e8;color:#07314a}.btn-secondary{background:#ffffff20;color:white}.btn-ghost{background:transparent;color:#c3eaff}.hud{position:fixed;z-index:2;inset:env(safe-area-inset-top) 0 auto;padding:12px;pointer-events:none;color:white}.hud-top-row{display:flex;justify-content:space-between;gap:8px}.hud-metrics{display:flex;gap:6px;flex-wrap:wrap}.hud-pill{display:grid;padding:7px 10px;background:#062948cf;border:1px solid #bdefff55;border-radius:12px;min-width:50px}.hud-label{font-size:9px;color:#a8e8f7}.hud-value{font-size:15px;font-weight:800}.hud-actions{display:flex;gap:6px}.icon-btn{pointer-events:auto;border:0;border-radius:12px;background:#062948cf;color:white;font-size:18px;width:42px;height:42px}.standings-pill{margin:10px auto;width:max-content;max-width:100%;padding:8px 12px;border-radius:20px;background:#062948c9;font-size:11px;display:flex;gap:7px;flex-wrap:wrap;justify-content:center}.standing-best{color:#59fff0}.standing-second{color:#db9cff}.powerup-hud,.hud-callout,.steer-hint{position:fixed;top:82px;left:50%;transform:translateX(-50%);background:#062948dd;border-radius:16px;padding:10px 15px;text-align:center}.hud-callout{top:150px;color:#fff4a8;font-weight:800}.modal-card .result-item-wide{flex-basis:100%}@media(min-width:700px){.menu-actions,.modal-actions{grid-template-columns:1fr 1fr}.menu-card .menu-actions{grid-template-columns:1fr 1fr}}`;
+  style.textContent = `html,body,#app{margin:0;width:100%;height:100%;overflow:hidden;background:#9bdcf5;font-family:system-ui,sans-serif}#game-canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}.modal-overlay{position:fixed;inset:0;display:grid;place-items:center;background:linear-gradient(180deg,#071d38a8,#071d38c9);z-index:3;padding:18px;box-sizing:border-box}.modal-overlay[hidden],[hidden]{display:none!important}.modal-card{max-width:480px;width:min(100%,480px);box-sizing:border-box;padding:24px;border:1px solid #bceaff88;border-radius:24px;background:#082949ed;color:#f5fbff;text-align:center;box-shadow:0 24px 80px #06192c77}.game-title,.modal-title{letter-spacing:.08em}.game-subtitle,.controls-hint,.ghost-status,.tap-prompt{color:#c3eaff}.menu-stats,.results-grid{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin:16px 0}.stat-chip,.result-item{padding:10px 14px;border-radius:14px;background:#ffffff13;display:grid;gap:4px}.stat-label{font-size:11px;letter-spacing:.12em;color:#9bdcf5}.stat-val{font-size:20px;font-weight:800}.menu-actions,.modal-actions{display:grid;gap:10px;margin-top:18px}.btn-primary,.btn-secondary,.btn-ghost{padding:14px;border:0;border-radius:14px;font-weight:800;font-size:16px;cursor:pointer}.btn-primary{background:#45d5e8;color:#07314a}.btn-secondary{background:#ffffff20;color:white}.btn-ghost{background:transparent;color:#c3eaff}.hud{position:fixed;z-index:2;inset:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) auto env(safe-area-inset-left,0px);padding:12px;pointer-events:none;color:white}.hud-top-row{display:flex;justify-content:space-between;gap:8px}.hud-metrics{display:flex;gap:6px;flex-wrap:wrap}.hud-pill{display:grid;padding:7px 10px;background:#062948cf;border:1px solid #bdefff55;border-radius:12px;min-width:50px}.hud-label{font-size:9px;color:#a8e8f7}.hud-value{font-size:15px;font-weight:800}.hud-actions{display:flex;gap:6px}.icon-btn{pointer-events:auto;border:0;border-radius:12px;background:#062948cf;color:white;font-size:18px;width:42px;height:42px}.standings-pill{margin:10px auto;width:max-content;max-width:100%;padding:8px 12px;border-radius:20px;background:#062948c9;font-size:11px;display:flex;gap:7px;flex-wrap:wrap;justify-content:center}.standing-best{color:#59fff0}.standing-second{color:#db9cff}.powerup-hud,.hud-callout{position:fixed;top:100px;left:50%;transform:translateX(-50%);background:#062948dd;border-radius:16px;padding:10px 15px;text-align:center}.hud-callout{top:150px;color:#fff4a8;font-weight:800}.steer-hint{position:fixed;top:auto;bottom:max(12px,env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);background:#062948dd;border-radius:16px;padding:8px 12px;text-align:center;white-space:nowrap}.stage-label{display:block;color:#9ef5ff;font-size:10px;font-weight:800;letter-spacing:.06em}.stage-banner{position:fixed;z-index:2;left:50%;top:clamp(115px,20vh,190px);transform:translate(-50%,-20px);opacity:0;pointer-events:none;padding:12px 20px;border:1px solid #bdefff77;border-radius:16px;background:#062948dd;color:#fff;font-weight:900;letter-spacing:.07em;white-space:nowrap;transition:opacity .24s ease,transform .24s ease}.stage-banner.visible{opacity:1;transform:translate(-50%,0)}.modal-card .result-item-wide{flex-basis:100%}@media(min-width:700px){.menu-actions,.modal-actions{grid-template-columns:1fr 1fr}.menu-card .menu-actions{grid-template-columns:1fr 1fr}}@media(max-width:520px){.hud{padding:calc(env(safe-area-inset-top,0px) + 6px) calc(env(safe-area-inset-right,0px) + 6px) 6px calc(env(safe-area-inset-left,0px) + 6px)}.hud-top-row{gap:4px;align-items:flex-start}.hud-metrics{gap:3px;flex-wrap:nowrap;min-width:0}.hud-pill{min-width:0;padding:4px 5px;border-radius:9px}.hud-label{font-size:8px;letter-spacing:0}.hud-value{font-size:12px}.icon-btn{width:34px;height:34px;font-size:15px}.standings-pill{margin:6px auto 0;padding:5px 7px;gap:4px;font-size:9px;white-space:nowrap;flex-wrap:nowrap}.powerup-hud{top:70px;padding:6px 10px}.hud-callout{top:116px;margin:0;padding:7px 13px}.steer-hint{top:82px;bottom:auto;padding:5px 9px;border-radius:10px;font-size:10px;max-width:calc(100vw - 16px)}.stage-banner{top:160px;font-size:13px;padding:10px 13px}}`;
   document.head.append(style);
 }
 
@@ -97,6 +107,16 @@ function makePenguin(): THREE.Group {
   const beak = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 8), new THREE.MeshStandardMaterial({ color: 0xfb923c }));
   beak.rotation.x = Math.PI / 2; beak.position.set(0, 1.23, 0.55); group.add(beak);
   for (const x of [-0.19, 0.19]) { const eye = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffffff })); eye.position.set(x, 1.27, 0.48); group.add(eye); }
+  const shell = new THREE.Mesh(new THREE.SphereGeometry(0.735, 24, 18), new THREE.MeshBasicMaterial({ color: 0x83dff5, side: THREE.BackSide, transparent: true, opacity: 0.48 })); shell.scale.set(0.84, 1.18, 0.69); shell.position.y = 0.82; group.add(shell);
+  const tail = new THREE.Mesh(new THREE.SphereGeometry(0.23, 12, 8), new THREE.MeshStandardMaterial({ color: 0xf7fbff, roughness: 0.7 })); tail.scale.set(0.72, 0.55, 0.32); tail.position.set(0, 0.55, -0.46); group.add(tail);
+  for (const side of [-1, 1]) {
+    const flipper = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.46, 4, 8), new THREE.MeshStandardMaterial({ color: 0x263957, roughness: 0.55 }));
+    flipper.position.set(side * 0.59, 0.78, -0.04); flipper.rotation.z = side * -0.48; flipper.rotation.x = -0.1; group.add(flipper);
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 8), new THREE.MeshStandardMaterial({ color: 0xfb923c, roughness: 0.52 }));
+    foot.scale.set(1.25, 0.48, 1.55); foot.position.set(side * 0.23, 0.1, -0.04); group.add(foot);
+  }
+  const scarfTail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.45, 0.05), new THREE.MeshStandardMaterial({ color: 0xff5470, roughness: 0.5 }));
+  scarfTail.position.set(0.12, 1.13, -0.43); scarfTail.rotation.z = -0.25; group.add(scarfTail);
   return group;
 }
 
@@ -112,8 +132,9 @@ function setupRenderer(): boolean {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     scene = new THREE.Scene(); scene.background = new THREE.Color(0x9bdcf5); scene.fog = new THREE.Fog(0x9bdcf5, 60, 260);
     camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.1, 500);
-    scene.add(new THREE.HemisphereLight(0xe5faff, 0x365a7d, 2.1));
-    const sun = new THREE.DirectionalLight(0xffffff, 3.2); sun.position.set(-12, 24, 16); scene.add(sun);
+    ambientLight = new THREE.HemisphereLight(0xe5faff, 0x365a7d, 2.1); scene.add(ambientLight);
+    sunLight = new THREE.DirectionalLight(0xffffff, 3.2); sunLight.position.set(-12, 24, 16); scene.add(sunLight);
+    resizeViewport();
     track = new TrackBuilder(model, scene); track.update(0);
     player = makePenguin(); scene.add(player);
     return true;
@@ -153,6 +174,8 @@ function startRun(): void {
   state.nearMisses = 0; state.activePowerUp = null; state.powerUpTimeLeft = 0; state.airTime = 0;
   state.lastAirTime = 0; state.fairness = 0; jump.height = 0; jump.velocity = 0; jump.airTime = 0; jump.jumpUsed = false; runFrames = [];
   forkLocked = false;
+  state.stage = 1; state.stageName = BIOMES[0]!.name; stageFrom = BIOMES[0]!; stageTo = BIOMES[0]!; stageTransition = 1; stageAnnouncementLeft = 0;
+  applyBiome(stageTo, 1);
   track.reset(); track.update(0); $('menu-overlay')!.hidden = true; $('results-overlay')!.hidden = true;
   $('pause-overlay')!.hidden = true; $('hud')!.hidden = false; refreshGhosts(); updateHud(); playTone(440, 0.08);
   $('steer-hint')!.hidden = false;
@@ -179,6 +202,29 @@ function updateHud(): void {
   put('standing-second', `2ND BEST ${state.ghostDistances[1] === undefined ? '--' : `${Math.floor(state.ghostDistances[1])}m`}`);
   const power = $('powerup-hud'); if (power) power.hidden = !state.activePowerUp;
   put('powerup-name', (state.activePowerUp ?? '').toUpperCase()); put('powerup-timer', `${state.powerUpTimeLeft.toFixed(1)}s`);
+  put('stage-value', `STAGE ${state.stage} · ${state.stageName.toUpperCase()}`);
+}
+
+function applyBiome(biome: Biome, alpha: number): void {
+  if (!scene) return;
+  const blend = (from: number, to: number): THREE.Color => new THREE.Color(from).lerp(new THREE.Color(to), alpha);
+  scene.background = blend(stageFrom.sky, biome.sky);
+  if (scene.fog instanceof THREE.Fog) { scene.fog.color.copy(blend(stageFrom.fog, biome.fog)); scene.fog.far = stageFrom.fogFar + (biome.fogFar - stageFrom.fogFar) * alpha; }
+  ambientLight?.color.copy(blend(stageFrom.fill, biome.fill));
+  sunLight?.color.copy(blend(0xffffff, biome.fill));
+  track?.setPalette({ rail: new THREE.Color(stageFrom.rail).lerp(new THREE.Color(biome.rail), alpha).getHex(), railGlow: new THREE.Color(stageFrom.railGlow).lerp(new THREE.Color(biome.railGlow), alpha).getHex(), scenery: new THREE.Color(stageFrom.scenery).lerp(new THREE.Color(biome.scenery), alpha).getHex() });
+}
+
+function setDistanceForStage(distance: number): void {
+  state.distance = Math.max(0, distance);
+  const next = stageForDistanceState(state.distance, state.stage, STAGE.DISTANCE_INTERVAL);
+  if (!next.changed) return;
+  state.stage = next.stage;
+  state.stageName = biomeForStage(next.stage).name;
+  stageFrom = stageTo; stageTo = biomeForStage(next.stage); stageTransition = 0;
+  stageAnnouncementLeft = STAGE.ANNOUNCEMENT_SECONDS;
+  const banner = $('stage-banner');
+  if (banner) { banner.textContent = `STAGE ${state.stage} · ${state.stageName.toUpperCase()}`; banner.classList.add('visible'); }
 }
 
 function spawnAudio(): void {
@@ -213,7 +259,16 @@ function activatePowerup(id: string): void {
 function update(dt: number): void {
   if (!state.running || state.paused || !track || !player || !camera || !scene) return;
   state.speed = Math.min(SPEED.MAX, state.speed + SPEED.ACCELERATION * dt);
-  state.distance += state.speed * dt;
+  setDistanceForStage(state.distance + state.speed * dt);
+  if (stageTransition < 1) {
+    stageTransition = Math.min(1, stageTransition + dt / STAGE.TRANSITION_SECONDS);
+    const eased = stageTransition * stageTransition * (3 - 2 * stageTransition);
+    applyBiome(stageTo, eased);
+  }
+  if (stageAnnouncementLeft > 0) {
+    stageAnnouncementLeft = Math.max(0, stageAnnouncementLeft - dt);
+    if (stageAnnouncementLeft === 0) $('stage-banner')?.classList.remove('visible');
+  }
   let frame = model.sample(state.distance, state.arm);
   if (!frame.inFork && state.arm !== 'main') {
     state.arm = 'main'; forkLocked = false;
@@ -255,8 +310,9 @@ function update(dt: number): void {
   player.position.copy(frame.position).addScaledVector(frame.right, laneOffset).addScaledVector(frame.up, jump.height + 0.9);
   player.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(frame.right, frame.up, frame.tangent.clone().negate()));
   player.rotateY(Math.PI);
-  camera.position.copy(frame.position).addScaledVector(frame.up, 6.1).addScaledVector(frame.tangent, -12.5);
-  const look = model.sample(state.distance + 14, state.arm); camera.lookAt(look.position.x, look.position.y + 1.8, look.position.z);
+  const portrait = camera.aspect < 1.3;
+  camera.position.copy(frame.position).addScaledVector(frame.up, portrait ? 3 : CAMERA.FOLLOW_HEIGHT - 0.9).addScaledVector(frame.tangent, portrait ? -4.2 : -12.5);
+  const look = model.sample(state.distance + (portrait ? CAMERA.LOOK_AHEAD * 0.3 : 14), state.arm); camera.lookAt(look.position.x, look.position.y + (portrait ? 1.15 : 1.8), look.position.z);
   ghosts.forEach(({ group, run, index }) => {
     const lead = Math.max(1, run.distance); const ghostS = Math.min(state.distance, lead);
     const gframe = model.sample(ghostS, 'main');
@@ -308,13 +364,31 @@ function configureInput(): void {
     if (event.key === 'ArrowRight' || event.key.toLowerCase() === 'd') { if (state.running && !state.paused) state.lateral = steerFromKey(state.lateral, 'right'); }
     if (jumpKey) { event.preventDefault(); doJump(); }
   });
-  window.addEventListener('resize', () => { if (!renderer || !camera) return; renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
-  $('btn-play')?.addEventListener('click', startRun); $('btn-ride-again')?.addEventListener('click', startRun);
+  window.addEventListener('resize', resizeViewport);
+  window.addEventListener('orientationchange', resizeViewport);
+  $('btn-play')?.addEventListener('click', () => { startRun(); requestLandscape(); }); $('btn-ride-again')?.addEventListener('click', () => { startRun(); requestLandscape(); });
   $('btn-results-menu')?.addEventListener('click', () => { $('results-overlay')!.hidden = true; $('menu-overlay')!.hidden = false; state.mode = 'menu'; });
   $('btn-pause')?.addEventListener('click', () => setPaused(true)); $('btn-resume')?.addEventListener('click', () => setPaused(false));
-  $('btn-restart-pause')?.addEventListener('click', startRun);
+  $('btn-restart-pause')?.addEventListener('click', () => { startRun(); requestLandscape(); });
   $('btn-quit-menu')?.addEventListener('click', () => { state.running = false; state.paused = false; state.mode = 'menu'; $('pause-overlay')!.hidden = true; $('hud')!.hidden = true; $('menu-overlay')!.hidden = false; });
   for (const id of ['btn-mute', 'btn-menu-mute', 'btn-pause-mute']) $(id)?.addEventListener('click', () => setMuted(!state.muted));
+}
+
+function resizeViewport(): void {
+  if (!renderer || !camera) return;
+  const width = window.innerWidth, height = window.innerHeight, aspect = width / Math.max(1, height);
+  renderer.setSize(width, height, false); camera.aspect = aspect;
+  // Keep the 54° desktop framing. On narrow screens preserve horizontal coverage, capped at 95° vertical.
+  const targetHorizontal = 80 * Math.PI / 180;
+  const adaptiveVertical = 2 * Math.atan(Math.tan(targetHorizontal / 2) / Math.max(0.01, aspect)) * 180 / Math.PI;
+  camera.fov = aspect >= 1.3 ? 54 : Math.max(54, Math.min(95, adaptiveVertical));
+  camera.updateProjectionMatrix();
+}
+
+function requestLandscape(): void {
+  if (!('__TAURI_INTERNALS__' in window)) return;
+  try { void document.documentElement.requestFullscreen?.().catch(() => undefined); } catch { /* Fullscreen is optional. */ }
+  try { void (screen.orientation as unknown as { lock?: (orientation: 'landscape') => Promise<void> }).lock?.('landscape').catch(() => undefined); } catch { /* Orientation lock is optional. */ }
 }
 
 function doJump(): void {
@@ -333,16 +407,22 @@ function debugJumpTo(kind: string = 'glider', occurrence = 0): boolean {
   previousTime = performance.now(); return true;
 }
 
-const gameHook = Object.freeze(Object.defineProperties({}, Object.fromEntries(
+const gameHook = Object.defineProperties({}, Object.fromEntries(
   (Object.keys(state) as Array<keyof GameState>).map((key) => [key, { enumerable: true, configurable: false, get: () => key === 'ghostDistances' ? [...state.ghostDistances] : state[key] }]),
-)) as Readonly<GameState>);
-type GameWindow = Window & { __GAME__?: unknown; debugJumpTo?: (target: string | number) => void };
+));
+Object.defineProperty(gameHook, 'debugSetDistance', { value: (distance: number) => { if (!state.running) startRun(); setDistanceForStage(Number(distance)); track?.update(state.distance); updateHud(); }, enumerable: true, configurable: false });
+Object.freeze(gameHook);
+type GameWindow = Window & { __GAME__?: unknown; debugJumpTo?: (target: string | number) => void; };
 
 async function boot(): Promise<void> {
   if (typeof window === 'undefined' || !document.getElementById('app')) return;
   installMinimalStyles(); window.__GAME__ = gameHook;
+  const banner = document.createElement('div'); banner.id = 'stage-banner'; banner.className = 'stage-banner'; banner.setAttribute('aria-live', 'polite'); document.body.append(banner);
+  const stageLabel = document.createElement('span'); stageLabel.id = 'stage-value'; stageLabel.className = 'stage-label'; $('hud-score')?.append(stageLabel);
   const debug = new URLSearchParams(location.search).get('debug') === '1';
-  if (debug) (window as GameWindow).debugJumpTo = (kind = 'glider', occurrence = 0) => { debugJumpTo(String(kind), Number(occurrence)); };
+  if (debug) {
+    (window as GameWindow).debugJumpTo = (kind = 'glider', occurrence = 0) => { debugJumpTo(String(kind), Number(occurrence)); };
+  }
   configureInput();
   try { await initGameStorage(); } catch { /* Run with local in-memory defaults if persistence is unavailable. */ }
   state.best = loadStats().bestScore; setMuted(loadStats().muted);

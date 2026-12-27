@@ -40,6 +40,8 @@ export const CAMERA = {
   FOLLOW_SMOOTHING: 4.5,
 } as const;
 
+export const STAGE = { DISTANCE_INTERVAL: 500, TRANSITION_SECONDS: 2, ANNOUNCEMENT_SECONDS: 2.5 } as const;
+
 export const GHOST_STYLES = [
   {
     id: 'best',

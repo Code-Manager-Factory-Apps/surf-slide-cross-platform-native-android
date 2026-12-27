@@ -22,6 +22,8 @@ export interface TrackBuilderStats {
   activeGeometries: number;
 }
 
+export interface TrackPalette { rail: number; railGlow: number; scenery: number }
+
 interface ChunkRecord {
   index: number;
   group: THREE.Group;
@@ -222,6 +224,19 @@ export class TrackBuilder {
 
   getActiveChunkCount(): number {
     return this.chunks.size;
+  }
+
+  setPalette(palette: TrackPalette): void {
+    this.rimRailMaterial.color.setHex(palette.rail);
+    this.rimRailMaterial.emissive.setHex(palette.railGlow);
+    this.rampChevronMaterial.color.setHex(palette.railGlow);
+    this.rampChevronMaterial.emissive.setHex(palette.railGlow);
+    this.landingPadMaterial.color.setHex(palette.rail);
+    this.landingPadMaterial.emissive.setHex(palette.railGlow);
+    this.glideRingMaterial.color.setHex(palette.rail);
+    this.glideRingMaterial.emissive.setHex(palette.railGlow);
+    this.icebergMaterial.color.setHex(palette.scenery);
+    this.mountainMaterial.color.setHex(palette.scenery);
   }
 
   getStats(): TrackBuilderStats {
