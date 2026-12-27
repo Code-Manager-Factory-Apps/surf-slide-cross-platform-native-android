@@ -1,0 +1,19 @@
+[package]
+name = "surf-slide"
+version = "1.0.0"
+description = "Surf Slide native application"
+authors = ["Surf Slide"]
+edition = "2021"
+
+[lib]
+name = "surf_slide_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
