@@ -220,6 +220,11 @@ function update(dt: number): void {
     frame = model.sample(state.distance, state.arm);
   }
   if (frame.inFork && state.arm === 'main' && state.distance % 12 < state.speed * dt) state.fairness += 1;
+  if (frame.inFork && state.arm === 'main' && !forkLocked && Math.abs(state.lateral) > 0.05) {
+    state.arm = state.lateral < -0.05 ? 'left' : 'right';
+    forkLocked = true;
+    frame = model.sample(state.distance, state.arm);
+  }
   if (frame.isRamp && jump.velocity === 0 && jump.height === 0) jump.velocity = PLAYER.HOP_VELOCITY;
   state.gliding = frame.inGlider && !frame.hasFloor;
   if (stepJump(jump, dt, state.gliding)) { state.lastAirTime = jump.airTime; jump.airTime = 0; }
@@ -249,6 +254,7 @@ function update(dt: number): void {
   const laneOffset = Math.max(-0.88, Math.min(0.88, state.lateral)) * frame.halfWidth;
   player.position.copy(frame.position).addScaledVector(frame.right, laneOffset).addScaledVector(frame.up, jump.height + 0.9);
   player.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(frame.right, frame.up, frame.tangent.clone().negate()));
+  player.rotateY(Math.PI);
   camera.position.copy(frame.position).addScaledVector(frame.up, 6.1).addScaledVector(frame.tangent, -12.5);
   const look = model.sample(state.distance + 14, state.arm); camera.lookAt(look.position.x, look.position.y + 1.8, look.position.z);
   ghosts.forEach(({ group, run, index }) => {
@@ -269,6 +275,7 @@ function render(time: number): void {
     const showcase = model.sample(24 + (time / 1800) % 20, 'main');
     player.position.copy(showcase.position).addScaledVector(showcase.up, 0.95 + Math.sin(time * 0.0015) * 0.08);
     player.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(showcase.right, showcase.up, showcase.tangent.clone().negate()));
+    player.rotateY(Math.PI);
     camera.position.set(0, 8 + Math.sin(time * 0.0005), 14); camera.lookAt(0, 1.3, -18);
     track?.update(0);
   }
@@ -300,10 +307,6 @@ function configureInput(): void {
     if (event.key === 'ArrowLeft' || event.key.toLowerCase() === 'a') { if (state.running && !state.paused) state.lateral = steerFromKey(state.lateral, 'left'); }
     if (event.key === 'ArrowRight' || event.key.toLowerCase() === 'd') { if (state.running && !state.paused) state.lateral = steerFromKey(state.lateral, 'right'); }
     if (jumpKey) { event.preventDefault(); doJump(); }
-    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && state.running && !state.paused && !forkLocked) {
-      const current = model.sample(state.distance, state.arm);
-      if (current.inFork) { state.arm = event.key === 'ArrowUp' ? 'left' : 'right'; forkLocked = true; }
-    }
   });
   window.addEventListener('resize', () => { if (!renderer || !camera) return; renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
   $('btn-play')?.addEventListener('click', startRun); $('btn-ride-again')?.addEventListener('click', startRun);
@@ -315,7 +318,7 @@ function configureInput(): void {
 }
 
 function doJump(): void {
-  if (requestJump(jump, state.running, state.paused)) playTone(520, 0.07);
+  if (requestJump(jump, state.running, state.paused, state.gliding)) playTone(520, 0.07);
 }
 
 function debugJumpTo(kind: string = 'glider', occurrence = 0): boolean {

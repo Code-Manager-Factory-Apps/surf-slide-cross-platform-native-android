@@ -10,20 +10,20 @@ export const JUMP_GRAVITY = 19.6;
 export const HAZARD_CLEARANCE_HEIGHT = 0.55;
 
 export function steerFromDrag(start: number, deltaX: number, range: number): number {
-  return Math.max(-1, Math.min(1, start - deltaX / Math.max(1, range)));
+  return Math.max(-1, Math.min(1, start + deltaX / Math.max(1, range)));
 }
 
 export function steerFromKey(current: number, direction: 'left' | 'right', amount = 0.11): number {
-  return Math.max(-1, Math.min(1, current + (direction === 'left' ? 1 : -1) * amount));
+  return Math.max(-1, Math.min(1, current + (direction === 'left' ? -1 : 1) * amount));
 }
 
 export function createJumpState(): JumpState {
   return { height: 0, velocity: 0, airTime: 0, jumpUsed: false };
 }
 
-/** A manual hop may be added once during a flight, including ramp/glider lift. */
-export function requestJump(state: JumpState, running: boolean, paused: boolean): boolean {
-  if (!running || paused || state.jumpUsed) return false;
+/** A manual hop may be added once during ramp lift, but not during gliding. */
+export function requestJump(state: JumpState, running: boolean, paused: boolean, gliding = false): boolean {
+  if (!running || paused || gliding || state.jumpUsed) return false;
   state.jumpUsed = true;
   state.velocity += JUMP_VELOCITY;
   return true;
