@@ -1,0 +1,86 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            platform: ubuntu-22.04
+            mobile: ''
+            args: ''
+          - name: windows
+            platform: windows-latest
+            mobile: ''
+            args: ''
+          - name: macos
+            platform: macos-latest
+            mobile: ''
+            args: ''
+          - name: android
+            platform: ubuntu-22.04
+            mobile: android
+            args: '--apk --target aarch64'
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux desktop dependencies
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Set up Java for Android
+        if: matrix.name == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: matrix.name == 'android'
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK
+        if: matrix.name == 'android'
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Android project
+        if: matrix.name == 'android'
+        run: npx tauri android init
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Surf Slide ${{ github.ref_name }}
+          releaseBody: Surf Slide native builds.
+          releaseDraft: false
+          prerelease: false
+          retryAttempts: 3
+          mobile: ${{ matrix.mobile }}
+          args: ${{ matrix.args }}

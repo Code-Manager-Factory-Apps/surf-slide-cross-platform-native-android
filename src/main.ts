@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TrackBuilder } from './features/track/trackBuilder';
 import { TrackModel, type ArmId } from './features/track/trackModel';
+import { createJumpState, hazardOutcome, requestJump, steerFromDrag, steerFromKey, stepJump } from './features/input/jumpPhysics';
 import { GHOST_STYLES, PLAYER, POWERUPS, SCORE, SPEED } from './shared/constants';
 import type { GhostRun } from './shared/types';
 import { initGameStorage, loadGhostRuns, loadStats, saveBest, saveGhostRun, saveMuted } from './storage/gameStorage';
@@ -72,8 +73,7 @@ let track: TrackBuilder | null = null;
 let player: THREE.Group | null = null;
 let ghosts: Array<{ group: THREE.Group; run: GhostRun; index: number }> = [];
 let previousTime = 0;
-let playerHeight = 0;
-let verticalVelocity = 0;
+const jump = createJumpState();
 let forkLocked = false;
 let runFrames: Array<{ distance: number; lateral: number; arm: ArmId; height: number }> = [];
 let lastEventDistance = -100;
@@ -151,10 +151,11 @@ function startRun(): void {
   state.running = true; state.paused = false; state.mode = 'slide'; state.distance = 0;
   state.score = 0; state.coins = 0; state.speed = SPEED.INITIAL; state.arm = 'main'; state.lateral = 0;
   state.nearMisses = 0; state.activePowerUp = null; state.powerUpTimeLeft = 0; state.airTime = 0;
-  state.lastAirTime = 0; state.fairness = 0; playerHeight = 0; verticalVelocity = 0; runFrames = [];
+  state.lastAirTime = 0; state.fairness = 0; jump.height = 0; jump.velocity = 0; jump.airTime = 0; jump.jumpUsed = false; runFrames = [];
   forkLocked = false;
   track.reset(); track.update(0); $('menu-overlay')!.hidden = true; $('results-overlay')!.hidden = true;
   $('pause-overlay')!.hidden = true; $('hud')!.hidden = false; refreshGhosts(); updateHud(); playTone(440, 0.08);
+  $('steer-hint')!.hidden = false;
 }
 
 function finishRun(): void {
@@ -166,6 +167,7 @@ function finishRun(): void {
   $('results-best')!.textContent = String(state.best); $('results-new-best')!.hidden = state.score <= oldBest;
   $('results-standings')!.textContent = `YOU ${Math.floor(state.distance)}m · BEST ${state.ghostDistances[0] ?? '--'}m`;
   $('results-overlay')!.hidden = false; $('hud')!.hidden = true; refreshGhosts();
+  $('steer-hint')!.hidden = true;
 }
 
 function updateHud(): void {
@@ -218,14 +220,10 @@ function update(dt: number): void {
     frame = model.sample(state.distance, state.arm);
   }
   if (frame.inFork && state.arm === 'main' && state.distance % 12 < state.speed * dt) state.fairness += 1;
-  if (frame.isRamp && verticalVelocity === 0) verticalVelocity = PLAYER.HOP_VELOCITY;
+  if (frame.isRamp && jump.velocity === 0 && jump.height === 0) jump.velocity = PLAYER.HOP_VELOCITY;
   state.gliding = frame.inGlider && !frame.hasFloor;
-  if (playerHeight > 0 || state.gliding || verticalVelocity > 0) {
-    state.airTime += dt; verticalVelocity -= PLAYER.GRAVITY * dt;
-    if (state.gliding) verticalVelocity = Math.max(verticalVelocity, -2.0);
-    playerHeight = Math.max(0, playerHeight + verticalVelocity * dt);
-    if (playerHeight === 0) { state.lastAirTime = state.airTime; state.airTime = 0; verticalVelocity = 0; }
-  }
+  if (stepJump(jump, dt, state.gliding)) { state.lastAirTime = jump.airTime; jump.airTime = 0; }
+  state.airTime = jump.airTime;
   if (frame.segmentKind === 'fork' && frame.inFork && frame.riskArm) state.fairness += dt;
   if (state.activePowerUp) {
     state.powerUpTimeLeft -= dt;
@@ -237,18 +235,19 @@ function update(dt: number): void {
   const hazard = local > 128 && local < 130;
   if (hazard && state.distance - lastEventDistance > 35) {
     lastEventDistance = state.distance;
-    if (state.activePowerUp === 'super') { state.score += 300; callout('SMASH! +300'); playTone(180, 0.12); }
-    else if (Math.abs(state.lateral) > 0.68) { state.nearMisses++; state.score += SCORE.NEAR_MISS; callout('NEAR MISS! +250'); playTone(880, 0.11); }
-    else { finishRun(); return; }
+    const outcome = hazardOutcome(jump, state.lateral, state.activePowerUp === 'super');
+    if (outcome === 'smash') { state.score += 300; callout('SMASH! +300'); playTone(180, 0.12); }
+    else if (outcome === 'near-miss') { state.nearMisses++; state.score += SCORE.NEAR_MISS; callout('NEAR MISS! +250'); playTone(880, 0.11); }
+    else if (outcome === 'crash') { finishRun(); return; }
   }
   const pickUp = frame.segmentKind === 'straight' && local > 54 && local < 55;
   if (pickUp && state.activePowerUp === 'magnet') { state.coins++; state.score += SCORE.FISH; }
   state.score += Math.floor(state.distance / SCORE.DISTANCE_INTERVAL) > Math.floor((state.distance - state.speed * dt) / SCORE.DISTANCE_INTERVAL) ? SCORE.DISTANCE_POINTS : 0;
-  runFrames.push({ distance: state.distance, lateral: state.lateral, arm: state.arm, height: playerHeight });
+  runFrames.push({ distance: state.distance, lateral: state.lateral, arm: state.arm, height: jump.height });
   if (runFrames.length > 5000) runFrames.shift();
   track.update(state.distance);
   const laneOffset = Math.max(-0.88, Math.min(0.88, state.lateral)) * frame.halfWidth;
-  player.position.copy(frame.position).addScaledVector(frame.right, laneOffset).addScaledVector(frame.up, playerHeight + 0.9);
+  player.position.copy(frame.position).addScaledVector(frame.right, laneOffset).addScaledVector(frame.up, jump.height + 0.9);
   player.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(frame.right, frame.up, frame.tangent.clone().negate()));
   camera.position.copy(frame.position).addScaledVector(frame.up, 6.1).addScaledVector(frame.tangent, -12.5);
   const look = model.sample(state.distance + 14, state.arm); camera.lookAt(look.position.x, look.position.y + 1.8, look.position.z);
@@ -277,16 +276,31 @@ function render(time: number): void {
 }
 
 function configureInput(): void {
-  const canvas = $('game-canvas'); let pointer = 0; let initialX = 0; let initialLateral = 0;
-  canvas?.addEventListener('pointerdown', (event) => { pointer = event.pointerId; initialX = event.clientX; initialLateral = state.lateral; canvas.setPointerCapture(pointer); });
-  canvas?.addEventListener('pointermove', (event) => { if (event.pointerId === pointer && state.running && !state.paused) state.lateral = Math.max(-1, Math.min(1, initialLateral + (event.clientX - initialX) / Math.max(130, innerWidth * 0.34))); });
-  canvas?.addEventListener('pointerup', (event) => { if (event.pointerId === pointer) pointer = -1; });
+  const canvas = $('game-canvas'); let pointer = -1; let initialX = 0; let initialY = 0; let initialLateral = 0; let swipeJumped = false; let gestureAxis: 'horizontal' | 'vertical' | null = null;
+  canvas?.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    pointer = event.pointerId; initialX = event.clientX; initialY = event.clientY; initialLateral = state.lateral; swipeJumped = false; gestureAxis = null;
+    try { canvas.setPointerCapture(pointer); } catch { /* Capture may be unavailable on a document-backed canvas. */ }
+  });
+  canvas?.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== pointer || !state.running || state.paused) return;
+    const dx = event.clientX - initialX, dy = event.clientY - initialY;
+    if (!gestureAxis && Math.max(Math.abs(dx), Math.abs(dy)) > 12) gestureAxis = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
+    if (Math.abs(dy) > 48 && dy < 0 && !swipeJumped) { doJump(); swipeJumped = true; }
+    if (gestureAxis === 'horizontal') state.lateral = steerFromDrag(initialLateral, dx, Math.max(130, innerWidth * 0.34));
+  });
+  const endPointer = (event: PointerEvent): void => { if (event.pointerId === pointer) pointer = -1; };
+  canvas?.addEventListener('pointerup', endPointer);
+  canvas?.addEventListener('pointercancel', endPointer);
   window.addEventListener('keydown', (event) => {
+    const jumpKey = event.code === 'Space' || event.key === 'ArrowUp' || event.key.toLowerCase() === 'w';
+    if (jumpKey && event.repeat) { event.preventDefault(); return; }
     if (event.key === 'Escape' || event.key.toLowerCase() === 'p') { event.preventDefault(); setPaused(!state.paused); }
     if (event.key.toLowerCase() === 'm') setMuted(!state.muted);
-    if (event.key === 'ArrowLeft' || event.key.toLowerCase() === 'a') state.lateral = Math.max(-1, state.lateral - 0.11);
-    if (event.key === 'ArrowRight' || event.key.toLowerCase() === 'd') state.lateral = Math.min(1, state.lateral + 0.11);
-    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && state.running && !forkLocked) {
+    if (event.key === 'ArrowLeft' || event.key.toLowerCase() === 'a') { if (state.running && !state.paused) state.lateral = steerFromKey(state.lateral, 'left'); }
+    if (event.key === 'ArrowRight' || event.key.toLowerCase() === 'd') { if (state.running && !state.paused) state.lateral = steerFromKey(state.lateral, 'right'); }
+    if (jumpKey) { event.preventDefault(); doJump(); }
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && state.running && !state.paused && !forkLocked) {
       const current = model.sample(state.distance, state.arm);
       if (current.inFork) { state.arm = event.key === 'ArrowUp' ? 'left' : 'right'; forkLocked = true; }
     }
@@ -298,6 +312,10 @@ function configureInput(): void {
   $('btn-restart-pause')?.addEventListener('click', startRun);
   $('btn-quit-menu')?.addEventListener('click', () => { state.running = false; state.paused = false; state.mode = 'menu'; $('pause-overlay')!.hidden = true; $('hud')!.hidden = true; $('menu-overlay')!.hidden = false; });
   for (const id of ['btn-mute', 'btn-menu-mute', 'btn-pause-mute']) $(id)?.addEventListener('click', () => setMuted(!state.muted));
+}
+
+function doJump(): void {
+  if (requestJump(jump, state.running, state.paused)) playTone(520, 0.07);
 }
 
 function debugJumpTo(kind: string = 'glider', occurrence = 0): boolean {
