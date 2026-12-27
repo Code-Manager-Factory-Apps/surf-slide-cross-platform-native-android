@@ -97,7 +97,7 @@ export class GhostManager {
   }
 
   /** Persist this run and retain at most two useful rivals. */
-  async finishRecording(): Promise<GhostRun | null> {
+  async finishRecording(score = 0): Promise<GhostRun | null> {
     if (!this.recording.length) return null;
     const run: GhostRun = {
       id: `run-${Date.now()}`,
@@ -105,7 +105,7 @@ export class GhostManager {
       samples: this.recording.slice(0, MAX_GHOST_SAMPLES),
       createdAt: Date.now(),
     };
-    await saveGhostRun(run);
+    saveGhostRun({ ...run, score });
     this.runs.push(run);
     this.sortRuns();
     this.recording = [];

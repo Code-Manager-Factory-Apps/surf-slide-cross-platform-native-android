@@ -26,6 +26,7 @@ export class AudioEngine {
       const Ctor = window.AudioContext;
       if (!Ctor) return false;
       if (!this.context) this.createGraph(new Ctor());
+      if (!this.context) return false;
       if (this.context.state === 'suspended') await this.context.resume();
       this.syncLoops();
       return this.context.state === 'running';
